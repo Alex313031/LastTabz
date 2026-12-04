@@ -10,18 +10,21 @@ pOptions["justback"]={def:false,ind:0,name:'Clicking the menu simply takes you b
 var isFirefox = window.navigator.userAgent.indexOf('Firefox') > -1;
 
 
-// Saves options to localStorage.
+// Saves options to chrome.storage.local.
 function save_options() {
 //  var select = document.getElementById("color");
 //  var color = select.children[select.selectedIndex].value;
 //  localStorage["favorite_color"] = color;
   	
-  	for( i in pOptions){
+  	var toSet = {prefsMigrated:true};
+  	for( var i in pOptions){
   		if(typeof(pOptions[i].def)=='boolean')
-  			localStorage[i] = document.getElementById(i).checked;
+  			toSet[i] = document.getElementById(i).checked;
   		else
-  			localStorage[i] = document.getElementById(i).value;
+  			toSet[i] = document.getElementById(i).value;
   	}
+  	// the background service worker picks the change up through chrome.storage.onChanged
+  	chrome.storage.local.set(toSet);
 	
 	
 	//localStorage["hqthumbs"] = document.getElementById("hqthumbs").checked;
@@ -35,8 +38,6 @@ function save_options() {
   setTimeout(function() {
     Cr.empty(status);
   }, 750);
-  
-  chrome.runtime.sendMessage({greeting: "reloadprefs"}, function(response) { });
 }
 function reset_options() {
 	for( i in pOptions){
@@ -53,14 +54,16 @@ function reset_options() {
   }, 2750);
 }
 
-// Restores select box state to saved value from localStorage.
+// Restores the form to the saved values from chrome.storage.local.
 function restore_options() {
-	for( i in pOptions){
-		if(typeof(pOptions[i].def)=='boolean')
-			document.getElementById(i).checked = ((localStorage[i]=='true')?true:pOptions[i].def);
-		else
-			document.getElementById(i).value = ((localStorage[i])?localStorage[i]:pOptions[i].def);
-	}
+	loadPrefs(function(p){
+		for( var i in pOptions){
+			if(typeof(pOptions[i].def)=='boolean')
+				document.getElementById(i).checked = ((p[i]===true)?true:pOptions[i].def);
+			else
+				document.getElementById(i).value = ((p[i])?p[i]:pOptions[i].def);
+		}
+	});
 
 
 //  var favorite = localStorage["favorite_color"];

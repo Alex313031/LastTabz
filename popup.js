@@ -269,16 +269,10 @@ function closeX(ev){
 /*tabsGotten means historyTabs*/
 var tabsGotten=[],tabsLoaded=[],tabResults=[],curTab=0;
 var lockPr=false,curpr=0,hasAdd=false;
-var doThumbs = ((localStorage["dothumbs"]=='true')?true:false);
-var showFirstItem = ((localStorage["showCurrentTab"]=='true')?true:false);
-var justback = ((localStorage["justback"]=='true')?true:false);
-if(justback){
-	chrome.runtime.sendMessage({greeting: "lastab"}, function(response) {})
-	window.close();
-}
-function pr(who){};
-if(doThumbs){
+var doThumbs = false, showFirstItem = false, justback = false;//set from loadPrefs() before the list is built
+{
 	function pr(who){
+		if(!doThumbs) return;
 		//window.setTimeout(function(){
 			if(!lockPr && curpr!=who){
 				pre(who);
@@ -609,7 +603,17 @@ function addRemainingTabsLink(){
 document.addEventListener('keydown',processArrowInput);
 
 document.addEventListener('DOMContentLoaded', function () {
-	cl();
+	loadPrefs(function(p){
+		doThumbs = p.dothumbs===true;
+		showFirstItem = p.showCurrentTab===true;
+		justback = p.justback===true;
+		if(justback){
+			// normally the background switches the popup off for this option, this is only a fallback
+			chrome.runtime.sendMessage({greeting: "lastab"}, function(response) {var e=chrome.runtime.lastError;window.close();});
+			return;
+		}
+		cl();
+	});
 
 	if( fixedSizePopup ) document.body.className += ' fixed-popup-size';
 });

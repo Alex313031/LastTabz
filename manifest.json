@@ -1,15 +1,20 @@
 {
-  "manifest_version": 2,
+  "manifest_version": 3,
   "description": "Provides a menu with your previous tabs in order of access - never lose track of your last tab again!",
   "name": "Last Tabz",
   "short_name": "LastTabz",
-  "version": "0.0.5",
+  "version": "0.0.6",
+  "minimum_chrome_version": "102",
   "permissions": [
-    "<all_urls>",
-    "tabs"
+    "tabs",
+    "storage",
+    "scripting"
+  ],
+  "host_permissions": [
+    "<all_urls>"
   ],
   "background": {
-    "scripts": ["background.js"]
+    "service_worker": "background.js"
   },
   "options_page": "options.html",
   "icons": {
@@ -19,7 +24,7 @@
     "48" : "img/icon48.png",
     "128": "img/icon128.png"
   },
-  "browser_action" : {
+  "action" : {
     "default_icon": "img/icon19.png",
     "default_title": "LastTabz",
     "default_popup": "popup.html"
