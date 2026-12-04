@@ -10,8 +10,18 @@ var thHeiRatio=0.75;
 var currentWindow = -1;//to track which set of tabs to return to the popup.html
 var tabsWindows=[];
 
+var ONE_WINDOW_KEY = -1;//history key used when onewin is enabled, real window ids are never negative
+var prefsLoaded = false;
+
+// which history list a given window's tabs belong to
+function histKey(winId){
+	return onewin ? ONE_WINDOW_KEY : winId;
+}
+
 function fromPrefs(){
-	if(localStorage["maxhistory"]-0 > 0 ) maxHistory = (localStorage["maxhistory"] - 0) + 1;
+	var wasOnewin = onewin;
+	var prefMax = parseInt(localStorage["maxhistory"], 10);
+	maxHistory = (prefMax > 0 ? prefMax : 15) + 1;//+1 since the current tab occupies a slot
 	dothumbs = ((localStorage["dothumbs"]=='true')?true:false);
 	if(dothumbs==false)tabImgs=[];
 	hqthumbs = ((localStorage["hqthumbs"]=='true')?true:false);
@@ -23,11 +33,16 @@ function fromPrefs(){
 		chrome.browserAction.setIcon({path:'img/icon19.png'});
 	}
 	if(onewin){
-		currentWindow=-1;
-		//merge all history somehow....??
+		currentWindow=ONE_WINDOW_KEY;
 	}else{
 		tabsWindows=[];
 	}
+	if(!prefsLoaded || wasOnewin != onewin){
+		// history is keyed differently in each mode, start over from what is on screen now
+		selWindows=[];selwIdx=[];
+		seedHistory();
+	}
+	prefsLoaded = true;
 	if(hqthumbs){
 		thumbwidth=200;
 		//var tim=pim;
@@ -46,8 +61,8 @@ function fromPrefs(){
 }
 
 function clearAll(dup,arr,winid){
-	var narr=[],l=arr.length-1;
-	for(i=0;i<l;i++){if(arr[i]!=dup)narr.push(arr[i]);}
+	var narr=[],l=arr.length;
+	for(var i=0;i<l;i++){if(arr[i]!=dup)narr.push(arr[i]);}
 	selwIdx[winid]=narr.length-1;
 	return narr;
 }
@@ -88,7 +103,27 @@ function updateIcon(windowId){
 	// 	favimg.src=tabImgs[tab.id];//tab.favIconUrl;
 	// 	});
 }
-function historyAdd(winId,tabId){
+// Tabs that were already open/active before we started listening (browser startup,
+// extension reload) would otherwise be unknown until re-selected.
+function seedHistory(){
+	chrome.tabs.query({active:true},function(tabs){
+		chrome.windows.getLastFocused(function(win){
+			var focusedId = (!chrome.runtime.lastError && win) ? win.id : chrome.windows.WINDOW_ID_NONE;
+			tabs = tabs || [];
+			// focused window first, so with onewin its tab ends up on top
+			tabs.sort(function(a,b){return (b.windowId==focusedId) - (a.windowId==focusedId);});
+			for(var t=0;t<tabs.length;t++){
+				var key = histKey(tabs[t].windowId);
+				if( !selWindows[key] ) selWindows[key] = [];
+				if( selWindows[key].indexOf(tabs[t].id) < 0 ) selWindows[key].unshift(tabs[t].id);//oldest position, never above real history
+				selwIdx[key] = selWindows[key].length-1;
+			}
+			if( !onewin && focusedId != chrome.windows.WINDOW_ID_NONE ) currentWindow = focusedId;
+		});
+	});
+}
+
+function historyAdd(winId,tabId,realWinId){
 	if( !selWindows[winId] ){
 		selWindows[winId] = new Array();
 		selwIdx[winId]=-1;
@@ -103,9 +138,9 @@ function historyAdd(winId,tabId){
 		//console.log("history exceeded"+ selWindows[winId]);
 		selwIdx[winId]-=1;
 	}
-	if(dothumbs)captureImage(winId,tabId);
+	if(dothumbs)captureImage(realWinId,tabId);
 	//console.log(selwIdx[winId]+' win:'+winId +' tab:'+tabId);
-	chrome.browserAction.setTitle({title:(selWindows[winId].length-1)+' LASTabZ'})
+	chrome.browserAction.setTitle({title:(selWindows[winId].length-1)+' LastTabz'})
 	updateIcon(winId);
 }
 function setCurrentWindow(tabId,selectInfo){
@@ -114,17 +149,16 @@ function setCurrentWindow(tabId,selectInfo){
 	}else{
 		tabsWindows[tabId]=selectInfo.windowId;//no longe rused?
 	}
-	historyAdd(currentWindow,tabId);
+	historyAdd(currentWindow,tabId,selectInfo.windowId);
 }
 chrome.tabs.onActivated.addListener(function(aInfo){
 	setCurrentWindow(aInfo.tabId,aInfo);
 });
 
 chrome.windows.onFocusChanged.addListener(function(windowId){
-	if(windowId!= chrome.windows.WINDOW_ID_NONE ){
-        if(!onewin){
-            currentWindow= windowId;
-        }
+	if(windowId!= chrome.windows.WINDOW_ID_NONE && !onewin ){//with onewin everything lives under one key
+		currentWindow = windowId;
+
 		// seems like the "current window" may not have history - meaning it is a new window in this case
 		// or maybe the current windows history entries had been moved to another window, or closed ???? 
 	}
@@ -138,45 +172,68 @@ chrome.windows.onFocusChanged.addListener(function(windowId){
 //});
 
 chrome.tabs.onUpdated.addListener(function(tabId,changeInfo,tab) {
-	if(dothumbs)captureImage(tab.windowId,tabId);//while user navigates optionally capture screenshot updates
+	// captureVisibleTab only ever sees the active tab, so background tabs must not be captured
+	if(dothumbs && tab.active && changeInfo.status=='complete')captureImage(tab.windowId,tabId);//while user navigates optionally capture screenshot updates
 });
 
-function removedTab(closedTab) {
-	disablelasttab = ((localStorage["disablelasttab"]=='true')?true:false);
-	//BUG - a popup window for some reason counts in the tab list for a window
-	var clwin=currentWindow;
-	if( !disablelasttab && closedTab == selWindows[currentWindow][selwIdx[currentWindow]] && selWindows[currentWindow].length > 1 ){
-		var finalTarget = selWindows[currentWindow][selwIdx[currentWindow]-1];
-		selWindows[currentWindow]=clearAll(closedTab,selWindows[currentWindow],currentWindow);
-		setTimeout(function(){//unnecessary timeout?
-			chrome.windows.getCurrent(function(window){//could possibly use shortcut here - currentWindow should be up to date, however this delay is necessary since the window is switched after the tab is closed, we have to make sure that occurs first and registers in the history array?
-				var windowId = onewin?currentWindow:window.id;//currentWindow
-				if( clwin==windowId ){//ohterwise they just closed a window
-					var curIdx = selwIdx[windowId];
-					if( selWindows[windowId][(curIdx)]!= finalTarget ){ //selWindows[windowId][(curIdx-1)]==closedTab  && finalTarget==selWindows[windowId][(curIdx-2)]  && finalTarget!=selWindows[windowId][(curIdx)] && selWindows[windowId].length > 2){//we have enough history, and we were viewing the closed tab
-						var nextTab = selWindows[windowId][(curIdx-1)];// FINALtARGET
-						//trim the items that are extra (the accidental select and the removed tab)
-						selWindows[windowId]=selWindows[windowId].splice(0,(curIdx));selwIdx[windowId]-=1;//REMOVE FAULTY ENTRY
-						//chrome.windows.update(tabsWindows[nextTab],{top:0,left:0}, function(w){
-						
-							chrome.tabs.update(nextTab,{selected:true},function(a){//SELET CORRECT TAB
-							//console.log('last tab now selected')
-							})
-						
-						//})
-					}
-				}
-			})
-		},3);
-	}else{
-		selWindows[currentWindow]=clearAll(closedTab,selWindows[currentWindow],currentWindow);
+// discarded / prerendered tabs come back with a new id, keep their place in history
+chrome.tabs.onReplaced.addListener(function(addedTabId,removedTabId){
+	for(var w in selWindows){
+		if( !selWindows[w] ) continue;
+		for(var t=0;t<selWindows[w].length;t++){
+			if( selWindows[w][t]==removedTabId ) selWindows[w][t]=addedTabId;
+		}
 	}
+	if(tabImgs[removedTabId]){
+		tabImgs[addedTabId]=tabImgs[removedTabId];
+		tabImgs[removedTabId]=null;
+		cleanupEmptyImages();
+	}
+});
+
+function ignoreLastError(){
+	return chrome.runtime.lastError;//reading it keeps "Unchecked runtime.lastError" out of the console
+}
+
+// info is removeInfo {windowId,isWindowClosing} from onRemoved or detachInfo {oldWindowId} from onDetached
+function removedTab(closedTab,info) {
+	var disablelasttab = ((localStorage["disablelasttab"]=='true')?true:false);
+	info = info || {};
+	var realWin = (typeof(info.windowId)!='undefined') ? info.windowId : info.oldWindowId;
+	if( typeof(realWin)=='undefined' ) realWin = currentWindow;
+	var key = histKey(realWin);
+
 	if(tabImgs[closedTab]){
-		//tabImgs[closedTab]=false;
 		tabImgs[closedTab]=null;
 		cleanupEmptyImages();
 	}
-	updateIcon(currentWindow)
+
+	var hist = selWindows[key];
+	if( !hist ) return;//nothing tracked for that window (yet)
+
+	var wasOnTop = ( hist[selwIdx[key]] == closedTab );
+	var finalTarget = hist[selwIdx[key]-1];
+	selWindows[key]=clearAll(closedTab,hist,key);
+	var expected = selWindows[key].slice();//what the history should look like once the browser's own pick is undone
+
+	if( disablelasttab || info.isWindowClosing || !wasOnTop || typeof(finalTarget)=='undefined' ) return;
+
+	// the closed tab was the one being viewed: the browser now picks a neighbouring tab,
+	// wait for that selection to register in the history, then go to the real last tab instead
+	setTimeout(function(){
+		chrome.windows.getLastFocused(function(win){
+			if( chrome.runtime.lastError || !win ) return;
+			if( !onewin && win.id != realWin ) return;//the tab was closed/detached from a window that is not in use
+			var h = selWindows[key], curIdx = selwIdx[key];
+			if( !h || h.indexOf(finalTarget) < 0 ) return;//target went away in the meantime
+			if( h[curIdx] != finalTarget ){
+				//undo the accidental selection the browser made, it must neither stay on top nor lose its old position
+				selWindows[key]=expected.filter(function(id){return h.indexOf(id) > -1;});//minus anything else closed meanwhile
+				selwIdx[key]=selWindows[key].length-1;
+				chrome.tabs.update(finalTarget,{active:true},ignoreLastError);
+			}
+		});
+	},3);
 }
 
 chrome.tabs.onRemoved.addListener(removedTab);
@@ -200,7 +257,7 @@ chrome.tabs.onDetached.addListener(removedTab);
 
 function cleanupEmptyWindows(){
 	var nsw = new Array();
-	for(i in selWindows){
+	for(var i in selWindows){
 		if( typeof(selWindows[i]) == 'object' && selWindows[i]!=null && selWindows[i].length > 0){
 			nsw[i]=selWindows[i];
 		}
@@ -210,7 +267,7 @@ function cleanupEmptyWindows(){
 
 function cleanupEmptyImages(){
 	var nsw = new Array();
-	for(i in tabImgs){
+	for(var i in tabImgs){
 		if( typeof(tabImgs[i]) == 'string' && tabImgs[i]!=null && tabImgs[i].length > 0){
 			nsw[i]=tabImgs[i];
 		}
@@ -220,7 +277,11 @@ function cleanupEmptyImages(){
 
 function goToLastTab(index){
 	if(!index)index=1;
-	chrome.tabs.update(selWindows[currentWindow][selwIdx[currentWindow]-index],{selected:true},function(){/*changed tab*/})
+	var hist = selWindows[currentWindow];
+	if( !hist ) return;
+	var target = hist[selwIdx[currentWindow]-index];
+	if( typeof(target)=='undefined' ) return;//not that much history
+	chrome.tabs.update(target,{active:true},ignoreLastError)
 }
 
 chrome.commands.onCommand.addListener(function(command){
@@ -237,7 +298,8 @@ function(request, sender, sendResponse){
 			goToLastTab();
 			sendResponse({});
 		}else if(request.greeting == "highlightTabs"){
-			chrome.tabs.highlight({tabs:JSON.parse(request.tabs), windowId:sender.windowId})
+			chrome.tabs.highlight({tabs:JSON.parse(request.tabs)},ignoreLastError);
+			sendResponse({});
 		}else if(request.greeting == "gettabimg"){
 			if(tabImgs[request.tabId]){
 				sendResponse({scr: tabImgs[request.tabId]});
@@ -251,19 +313,59 @@ function(request, sender, sendResponse){
 		}else
 			sendResponse({});
 });
+// captureVisibleTab is limited to 2 calls per second (MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND),
+// so requests are queued, at most one per window, and spaced out
+var CAPTURE_MIN_INTERVAL = 600;//ms
+var pendingCaptures = {};//windowId -> most recently requested tabId
+var captureTimer = null;
+var lastCaptureAt = 0;
+
 function captureImage(winId,tabId){
-	// we only want to capture the header
-	chrome.tabs.executeScript(tabId, {code:'window.scrollY'}, function(res){
-		if( !res || res[0] == 0 ){
-			reallyCaptureImage(winId,tabId);
-		}
+	pendingCaptures[winId]=tabId;//an older request for the same window is for a tab no longer showing
+	if( captureTimer ) return;
+	captureTimer = setTimeout(runPendingCapture, Math.max(0, lastCaptureAt + CAPTURE_MIN_INTERVAL - Date.now()));
+}
+function runPendingCapture(){
+	captureTimer = null;
+	var wins = Object.keys(pendingCaptures);
+	if( !wins.length ) return;
+	var tabId = pendingCaptures[wins[0]];
+	delete pendingCaptures[wins[0]];
+	lastCaptureAt = Date.now();
+	if( dothumbs ) checkAndCapture(tabId);
+	if( wins.length > 1 ) captureTimer = setTimeout(runPendingCapture, CAPTURE_MIN_INTERVAL);
+}
+function canCaptureUrl(url){
+	// chrome://, the web store, devtools, other extensions etc. can be neither scripted nor captured
+	return /^(https?|file|ftp):/i.test(url || '') && !/^https?:\/\/(chrome\.google\.com\/webstore|chromewebstore\.google\.com)/i.test(url);
+}
+function checkAndCapture(tabId){
+	chrome.tabs.get(tabId,function(tab){
+		if( chrome.runtime.lastError || !tab || !tab.active ) return;//only the active tab is visible to capture
+		if( !canCaptureUrl(tab.url) ) return;
+		// we only want to capture the header
+		chrome.tabs.executeScript(tabId, {code:'window.scrollY'}, function(res){
+			if( chrome.runtime.lastError || !res ) return;//not permitted on this page, capturing would fail too
+			if( res[0] == 0 ){
+				reallyCaptureImage(tab.windowId,tabId);
+			}
+		});
 	});
 }
 
 
 function reallyCaptureImage(winId,tabId){
-    winId = (winId > 0 ? winId : null) || null;
-    chrome.tabs.captureVisibleTab(winId, function(dataUrl){
+	chrome.tabs.captureVisibleTab(winId, function(dataUrl){
+		if( chrome.runtime.lastError || !dataUrl ) return;
+		chrome.tabs.get(tabId,function(tab){
+			if( chrome.runtime.lastError || !tab || !tab.active || tab.windowId != winId ) return;//user moved on, the capture is of some other tab
+			processCapture(tabId,dataUrl);
+		});
+	});
+}
+function processCapture(tabId,dataUrl){
+	{
+		var pim = new Image();//one per capture, concurrent captures must not share an image
 		pim.onload=function(){
 			var img = pim;
 			var cvs = example;
@@ -273,7 +375,7 @@ function reallyCaptureImage(winId,tabId){
 			var ctx = cvs.getContext("2d")
 			ctx.clearRect(0,0,cvs.width,cvs.height);
 			ctx.drawImage(img, 0,0, img.naturalWidth,img.naturalHeight, 0,0, dwidth,dheight);
-			var tctx = tiny.getContext("2d");
+			var tctx = tiny.getContext("2d",{willReadFrequently:true});//read back several times per capture
 			//drawImage (image, sx,sy, sWidth,sHeight, dx,dy, dWidth,dHeight) //CANVAS
 			//check left edge to see if there is no logo/site on image
 			var offset = 0;
@@ -291,7 +393,7 @@ function reallyCaptureImage(winId,tabId){
 				avg = [(dat[0]+dat2[0]+dat3[0])*0.333, (dat[1]+dat2[1]+dat3[1])*0.333, (dat[2]+dat2[2]+dat3[2])*0.333]
 				mean = (avg[0] + avg[1] + avg[2])*0.333;
 
-				avg.sort();
+				avg.sort(function(a,b){return a-b;});//numeric, default sort compares as strings
 				min = avg[0];//Math.min(avg[0], avg[1], avg[2]);
 				max = avg[2];//Math.max(avg[0], avg[1], avg[2]);
 				median = avg[1];
@@ -315,13 +417,11 @@ function reallyCaptureImage(winId,tabId){
 				ctx.drawImage(img, img.naturalWidth*0.25,0, img.naturalWidth*0.5,img.naturalWidth*0.5*thHeiRatio, 0,0, cvs.width,cvs.height);
 			}
 			tabImgs[tabId]=cvs.toDataURL("image/jpeg",1.0);
-			pim.src='';
 		};
 		pim.src=dataUrl;
-	});
+	}
 }
 
-var pim = document.createElement('img');
 var example = document.createElement('canvas');
 var tiny = document.createElement('canvas');
 tiny.width = 1;

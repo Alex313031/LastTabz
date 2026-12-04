@@ -2,7 +2,6 @@ var pressedTabs={},ecurTab=0,selectMode=false;
 var searchTitlesDefault='Search Title & Url';
 var isFirefox = window.navigator.userAgent.indexOf('Firefox') > -1;
 var fixedSizePopup = isFirefox;
-var bkg = chrome.extension.getBackgroundPage();
 
 function getEventTarget(ev){
 	ev = ev || event;
@@ -84,6 +83,7 @@ function clearPressed(){
 }
 function pressTab(ev,who,isfirst){
 	who=rowA(ev.target);
+	if(!who) return;//search box row has no link
 	if(who.parentNode.className!='thinrow'){
 		clearPressed()
 		selectMode=true;
@@ -95,6 +95,7 @@ function pressTab(ev,who,isfirst){
 function relesTab(ev){
 	if(!selectMode) return;
 	who=rowA(ev.target);
+	if(!who){selectMode=false;return;}
 	if(ev.button==1){
 		remTabs(who);
 	}else{
@@ -105,6 +106,7 @@ function relesTab(ev){
 var lastOverTab = {className:''}
 function mouseOverTab(ev,who,isfirst){
 	if( typeof(who) == 'undefined') who=rowA(ev.target);
+	if(!who) return;
 	if( selectMode && who.parentNode.className!='thinrow' && ecurTab!=who){
 		if(pressedTabs[who.name]){
 			remBorder(who);
@@ -137,6 +139,7 @@ function mouseOverTab(ev,who,isfirst){
 }
 function mouseOutTab(ev,who){
 	if( typeof(who) == 'undefined') who=rowA(ev.target);
+	if(!who) return;
 
 	if( who.parentNode && who.parentNode.className=='row' ){
 		lastOverTab.className=lastOverTab.className.replace(' reticule','');
@@ -160,7 +163,7 @@ function clearSearch(){
 }
 
 function goToOrOpenOptions(completedCallback){
-  var optionsUrl = chrome.extension.getURL("options.html");
+  var optionsUrl = chrome.runtime.getURL("options.html");
   chrome.tabs.query({
     url: optionsUrl,
     currentWindow: true
@@ -182,6 +185,7 @@ function goToOrOpenOptions(completedCallback){
 
 function switchToTab(ev,who,cbf){
 	if( typeof(who) == 'undefined') who=rowA(ev.target);
+	if(!who) return;
 	if( !cbf ) cbf = function(){/*changed tab*/window.close();}
 	if(ev.button==1){remTab(who);return;};
 	if(who.name=='LOAD_HIST'){clearSearch();loadRest(true);return;};
@@ -215,6 +219,11 @@ function selectTabs(ev, who){
 	if(pressedTabs[who.name]){
 		resetCollectedTabIds();
 		forPressedTabs(collectTabIds);
+		// tabs.highlight makes the first index the active tab, that must be the one released on
+		var whoTab = allTabsByTabId[who.name-0];
+		if( whoTab ){
+			collectedTabIndicies = [whoTab.index].concat(collectedTabIndicies.filter(function(idx){return idx != whoTab.index;}));
+		}
 	}
 
 	switchToTab(ev, who, function(){
@@ -240,7 +249,14 @@ function remTabs(who){
 		remTab(who);
 	}
 }
-function remTab(who){who.parentNode.parentNode.removeChild(who.parentNode);chrome.tabs.remove([who.name-0],function(){getCurrentTabs()})}
+function remTab(who){
+	var tabId = who.name-0;
+	if( !(tabId > 0) ) return;//control rows (search, sort...) are not tabs
+	if(who.parentNode.parentNode)who.parentNode.parentNode.removeChild(who.parentNode);
+	// forget the closed tab so enter/arrow navigation cannot land on it
+	tabResults = tabResults.filter(function(t){return t.id != tabId;});
+	chrome.tabs.remove([tabId],function(){var e=chrome.runtime.lastError;getCurrentTabs()})
+}
 function selectTab(who){chrome.tabs.update(who.name-0,{highlighted:true},function(){})}
 
 
@@ -282,6 +298,7 @@ if(doThumbs){
 	}
 	function pre(who){
 		chrome.runtime.sendMessage({greeting: "gettabimg",tabId:(who.name-0)}, function(response) {
+			if(chrome.runtime.lastError || !response) return;
 			if(response.scr){
 				if(! _ge('pim')){
 					var p=document.createElement('img');
@@ -294,7 +311,7 @@ if(doThumbs){
 						offs.y=document.body.clientHeight-112;
 						if(offs.y<0)offs.y=0;
 					}
-					_ge('pim').style.top=offs.y;
+					_ge('pim').style.top=offs.y+'px';
 				}
 			}else{
 				if(_ge('pim')){
@@ -308,6 +325,14 @@ if(doThumbs){
 	}
 }
 
+function hideBrokenFavicon(ev){
+	ev.target.style.visibility='hidden';//keeps the spacing, loses the broken image icon
+}
+function showTabAtIndex(idx){
+	var row = _ge('tabs').childNodes[idx];
+	var a = row && row.getElementsByTagName('a')[0];
+	if(a) mouseOverTab({}, a);
+}
 function maekTab(tab,b){
 	if( tabsLoaded[tab.id] ){/*console.log('tab alredy loaded', tab, b);*/return;}
 	if(curTab>=15){
@@ -321,11 +346,11 @@ function maekTab(tab,b){
 	var n = Cr.elm('div',{class:'row',events:[['mousedown', pressTab],['mouseup', relesTab],['mouseover', mouseOverTab],['mouseout', mouseOutTab],['click', switchToTab]]},[
 		Cr.elm('img',{title:'Close \n'+tab.url,name:tab.id,class:'closex',src:'img/close.png',event:['mousedown',closeX,true]}),
 		Cr.elm('a',
-						{class:(tab.selected?"sel":""),
+						{class:(tab.active?"sel":""),
 								name:tab.id,
 								title:tab.title+' \n\n'+turl
 						},[
-							Cr.elm('img',{src:tab.favIconUrl,class:'favi',border:0}),
+							Cr.elm('img',{src:tab.favIconUrl,class:'favi',border:0,event:['error',hideBrokenFavicon]}),
 							Cr.elm('span',{},[
 								Cr.txt(tab.title.replace('http://','').replace('www.',''))
 							])
@@ -401,7 +426,7 @@ function actuallyLoadAllTabs(navToTopMatch){
 			if(tab){
 				if(searchWord){
 					var searchHaystack = tab.title.toLowerCase()+' '+tab.url.toLowerCase();
-					for(s=0,sl=searchWord.length;s<sl; s++){
+					for(var s=0,sl=searchWord.length;s<sl; s++){
 						if(searchHaystack.indexOf(searchWord[s]) < 0) break;
 					}
 					if(s==sl) maekTab(tab);
@@ -426,7 +451,7 @@ function actuallyLoadAllTabs(navToTopMatch){
 				switchToTab({},{name:tabResults[selectedMatchIndex].id});
 			}else{
 				//show thumbnail for first result, also indicate tab index
-				mouseOverTab({}, document.getElementById('tabs').childNodes[selectedMatchIndex].getElementsByTagName('a')[0]);
+				showTabAtIndex(selectedMatchIndex);
 			}
 		}
 	//});
@@ -462,7 +487,7 @@ function loadRest(doReset){
 			//console.log(curTab, tabsGotten.length-2)
 		}
 		if( tabsGotten.length ){
-			mouseOverTab({}, document.getElementById('tabs').childNodes[selectedMatchIndex].getElementsByTagName('a')[0]);
+			showTabAtIndex(selectedMatchIndex);//history may reference tabs that are not in this window
 		}
 		if(doReset)showRemainingTabsButton();
 	});
@@ -472,11 +497,11 @@ function cl(){
 	addRemainingTabsLink();
 	chrome.runtime.sendMessage({greeting: "gettabs"}, function(response) {
 		if(doThumbs){
-			document.body.style.marginLeft=150;
+			document.body.style.marginLeft='150px';
 		}
-		var tabs = response.farewell || [];
+		var tabs = (!chrome.runtime.lastError && response && response.farewell) || [];
 		tabsGotten=[],curTab=0,hasAdd=false;
-		for( i=tabs.length-(showFirstItem?1:2); i >-1; i-- ){
+		for( var i=tabs.length-(showFirstItem?1:2); i >-1; i-- ){
 			if(tabs[i]-0 > 0 ){
 				tabsGotten.push(tabs[i]-0);
 			}
@@ -509,6 +534,7 @@ function processArrowInput(ev){
 }
 
 function setLastSearch(){
+	if( !localStorage["lastSearch"] ) return;//nothing searched yet, would otherwise search for "undefined"
 	_ge('title-search').value=localStorage["lastSearch"];
 	_ge('title-search').select();
 	actuallyLoadAllTabs();
@@ -551,7 +577,7 @@ function addRemainingTabsLink(){
 	showRemainingTabsButton();
 
 	var sf=Cr.elm('div',{id:'LOAD_SEARCH',class:'thinrow',events:[['mousedown', pressTab],['mouseup', relesTab],['mouseover', mouseOverTab],['mouseout', mouseOutTab],['click', switchToTab]]},[
-		Cr.elm('input',{id:'title-search',type:'text',value:searchTitlesDefault,events:[['mouseover',selectSelf],['keydown',processArrowInput]]})
+		Cr.elm('input',{id:'title-search',type:'text',value:searchTitlesDefault,events:[['mouseover',selectSelf]]})
 	],_ge('controls'));
 	sf.firstChild.select();
 

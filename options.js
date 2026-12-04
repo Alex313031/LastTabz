@@ -112,6 +112,7 @@ document.addEventListener('DOMContentLoaded', function () {
 	document.getElementById('defa').addEventListener('click', reset_options);
 
 	if( isFirefox ){
-		document.getElementById('ext_home').href="https://addons.mozilla.org/en-US/firefox/addon/last-tabs/"
+		// the Chrome Web Store listing is gone, only the Firefox add-on page is still linked
+		document.getElementById('ext_home_row').style.display='';
 	}
 });
